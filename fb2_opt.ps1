@@ -25,7 +25,7 @@ param(
 
 $ScriptDir  = $PSScriptRoot
 $ScriptJpeg = Join-Path $ScriptDir "jpg_opt_losless.ps1"
-$ScriptPng  = Join-Path $ScriptDir "png_opt.ps1"
+$ScriptPng  = Join-Path $ScriptDir "ect_png_strict.ps1"
 $ScriptGif  = Join-Path $ScriptDir "gif_opt_losless.ps1"
 
 if (-not $Dedup) {

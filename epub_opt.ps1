@@ -32,7 +32,7 @@ if (-not (Test-Path $OutputPath)) {
 }
 
 $ScriptDir    = $PSScriptRoot
-$PngOptScript = Join-Path $ScriptDir "png_opt.ps1"
+$PngOptScript = Join-Path $ScriptDir "ect_png_strict.ps1"
 $JpgOptScript = Join-Path $ScriptDir "jpg_opt_losless.ps1"
 $GifOptScript = Join-Path $ScriptDir "gif_opt_losless.ps1"
 
