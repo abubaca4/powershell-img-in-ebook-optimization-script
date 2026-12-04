@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Оптимизатор FB2 и FB2.ZIP файлов с дедупликацией изображений.
     Извлекает изображения, оптимизирует их, убирает дубликаты и упаковывает обратно с проверкой размера.
@@ -126,12 +126,18 @@ $Files | ForEach-Object -Parallel {
     function Process-Fb2Content {
         param($FilePath)
 
+        $NoChangeResult = [PSCustomObject]@{
+            Changed       = $false
+            ImagesSmaller = $false
+            SavedImgBytes = [long]0
+        }
+
         $encoding = Get-FileEncoding -FilePath $FilePath
         $Content = [System.IO.File]::ReadAllText($FilePath, $encoding)
         $Regex = [regex]'(?si)<binary\s+(?=[^>]*\bid\s*=\s*["'']([^"'']+)["''])(?=[^>]*\bcontent-type\s*=\s*["'']([^"'']+)["''])[^>]*>\s*(.*?)\s*<\/binary>'
         $MatchesFound = $Regex.Matches($Content)
 
-        if ($MatchesFound.Count -eq 0) { return $false }
+        if ($MatchesFound.Count -eq 0) { return $NoChangeResult }
 
         $TempSessionId = [System.IO.Path]::GetRandomFileName()
         $TempDirBase   = Join-Path $env:TEMP "fb2opt_$TempSessionId"
@@ -145,6 +151,8 @@ $Files | ForEach-Object -Parallel {
         $OrderedIds = [System.Collections.Generic.List[string]]::new()
         $HasImages  = $false
         $idx        = 0
+        [long]$OrigImgBytes = 0
+        [long]$NewImgBytes  = 0
 
         try {
             foreach ($Match in $MatchesFound) {
@@ -166,6 +174,7 @@ $Files | ForEach-Object -Parallel {
 
                 try {
                     $Bytes = [System.Convert]::FromBase64String($Base64)
+                    $OrigImgBytes += $Bytes.Length
                     [System.IO.File]::WriteAllBytes($SavePath, $Bytes)
                     if (-not $FilesMap.ContainsKey($Id)) {
                         $FilesMap[$Id] = $FileName
@@ -174,7 +183,7 @@ $Files | ForEach-Object -Parallel {
                 } catch {}
             }
 
-            if ($FilesMap.Count -eq 0) { return $false }
+            if ($FilesMap.Count -eq 0) { return $NoChangeResult }
 
             # --- Оптимизация (если не задан -Dedup) ---
             if (-not $DedupOnly -and $HasImages) {
@@ -202,6 +211,7 @@ $Files | ForEach-Object -Parallel {
                         $DupIdMap[$Id] = $HashToCanonicalId[$hash]
                     } else {
                         $HashToCanonicalId[$hash] = $Id
+                        $NewImgBytes += (Get-Item -LiteralPath $TargetFile).Length
                     }
                 }
             }
@@ -211,7 +221,7 @@ $Files | ForEach-Object -Parallel {
             }
 
             if (($DedupOnly -or (-not $HasImages)) -and $DupIdMap.Count -eq 0) {
-                return $false
+                return $NoChangeResult
             }
 
             $SeenCanonical = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -258,7 +268,12 @@ $Files | ForEach-Object -Parallel {
             }
 
             [System.IO.File]::WriteAllText($FilePath, $NewContent, $encoding)
-            return $true
+            $SavedImgBytes = $OrigImgBytes - $NewImgBytes
+            return [PSCustomObject]@{
+                Changed       = $true
+                ImagesSmaller = ($SavedImgBytes -gt 0)
+                SavedImgBytes = $SavedImgBytes
+            }
         } finally {
             if (Test-Path -LiteralPath $TempDirBase) {
                 Remove-Item -LiteralPath $TempDirBase -Recurse -Force -ErrorAction SilentlyContinue
@@ -282,7 +297,7 @@ $Files | ForEach-Object -Parallel {
         Copy-Item -LiteralPath $File.FullName -Destination $DestFile -Force
         $Res = Process-Fb2Content -FilePath $DestFile
 
-        if ($Res) {
+        if ($Res.Changed) {
             $NewSize = (Get-Item -LiteralPath $DestFile).Length
             if ($NewSize -ge $OriginalSize) {
                 Copy-Item -LiteralPath $File.FullName -Destination $DestFile -Force
@@ -305,12 +320,16 @@ $Files | ForEach-Object -Parallel {
             }
 
             $AnyChanged = $false
+            [long]$TotalSavedImgBytes = 0
             $InnerFb2 = Get-ChildItem -Path $ZipTempDir -Filter "*.fb2" -Recurse
             foreach ($Fb2 in $InnerFb2) {
-                if (Process-Fb2Content -FilePath $Fb2.FullName) {
+                $Fb2Res = Process-Fb2Content -FilePath $Fb2.FullName
+                if ($Fb2Res.Changed) {
                     $AnyChanged = $true
+                    $TotalSavedImgBytes += $Fb2Res.SavedImgBytes
                 }
             }
+            $AnyImagesSmaller = ($TotalSavedImgBytes -gt 0)
 
             if ($DedupOnly -and (-not $AnyChanged)) {
                 Copy-Item -LiteralPath $File.FullName -Destination $DestFile -Force
@@ -340,6 +359,9 @@ $Files | ForEach-Object -Parallel {
             if ($NewSize -lt $OriginalSize) {
                 Move-Item -LiteralPath $TempZipFile -Destination $DestFile -Force
                 Log-Message "  Saved space: $($File.Name) ($([math]::Round(($OriginalSize-$NewSize)/1KB, 1)) KB)"
+            } elseif ($AnyImagesSmaller) {
+                Move-Item -LiteralPath $TempZipFile -Destination $DestFile -Force
+                Log-Message "  Updated (images -$([math]::Round($TotalSavedImgBytes/1KB, 1)) KB, zip +$([math]::Round(($NewSize-$OriginalSize)/1KB, 1)) KB): $($File.Name)"
             } else {
                 Copy-Item -LiteralPath $File.FullName -Destination $DestFile -Force
                 Remove-Item -LiteralPath $TempZipFile -Force
